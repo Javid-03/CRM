@@ -1,0 +1,6 @@
+{% load static %}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>First administrator · Foundry</title><link rel="stylesheet" href="{% static 'workspace.css' %}"></head>
+<body class="login"><main class="login-card"><div class="brand"><i class="mark"></i> Foundry</div>
+<h1>Create administrator</h1><form method="post">{% csrf_token %}{{ form.as_p }}
+<input type="hidden" name="token" value="{{ request.POST.token }}"><button class="primary">Create workspace administrator</button></form></main>
+<script src="{% static 'setup.js' %}"></script></body></html>

@@ -1,0 +1,8 @@
+.git
+.venv
+.state
+.env
+.env.*
+**/__pycache__
+staticfiles
+.ruff_cache

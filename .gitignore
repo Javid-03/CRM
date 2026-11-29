@@ -1,0 +1,11 @@
+.venv/
+.env
+.env.*
+!.env.example
+.state/
+__pycache__/
+*.py[cod]
+.coverage
+staticfiles/
+.pytest_cache/
+.ruff_cache/

@@ -1,0 +1,13 @@
+{% load static %}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Operations · Foundry</title><link rel="stylesheet" href="{% static 'workspace.css' %}"></head>
+<body><a class="skip" href="#main">Skip to workspace</a><div class="shell"><aside>
+<div class="brand"><i class="mark"></i> Foundry</div><div class="workspace-name">Operations workspace</div>
+<nav id="nav" aria-label="Workspace"></nav>
+<div class="identity"><strong>{{ user.get_username }}</strong>{% if user.is_superuser %}<a href="/access/">Manage access</a>{% endif %}
+<form method="post" action="/logout/">{% csrf_token %}<button class="text-button">Sign out</button></form></div></aside>
+<main id="main" tabindex="-1"><header><span id="crumb">Workspace &nbsp; / &nbsp; Overview</span><time id="today"></time></header>
+<section id="view" aria-live="polite"></section></main></div>
+<dialog id="modal"><form id="editor"><div class="dialog-top"><h2 id="form-title"></h2><button type="button" class="quiet" id="close" aria-label="Close">×</button></div>
+<div id="fields"></div><p id="error" role="alert"></p><footer><button type="button" id="cancel">Cancel</button><button id="save" class="primary">Save</button></footer></form></dialog>
+{{ access|json_script:"access" }}<script type="module" src="{% static 'workspace.js' %}"></script></body></html>

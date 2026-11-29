@@ -1,0 +1,113 @@
+name: foundry-crm
+x-app: &app
+  build: .
+  image: ${APP_IMAGE:-foundry-workspace:local}
+  restart: unless-stopped
+  init: true
+  depends_on:
+    db:
+      condition: service_healthy
+  networks: [backend]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+x-env: &env
+  DB_HOST: db
+  CRM_URL: http://crm:8000
+  INVENTORY_URL: http://inventory:8000
+  MES_URL: http://mes:8000
+  BILLING_URL: http://billing:8000
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      GATEWAY_PASSWORD: ${GATEWAY_PASSWORD:?}
+      CRM_PASSWORD: ${CRM_PASSWORD:?}
+      INVENTORY_PASSWORD: ${INVENTORY_PASSWORD:?}
+      MES_PASSWORD: ${MES_PASSWORD:?}
+      BILLING_PASSWORD: ${BILLING_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/databases.sh:/docker-entrypoint-initdb.d/01-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  gateway:
+    <<: *app
+    environment:
+      <<: *env
+      SERVICE: gateway
+      TOKEN_GATEWAY_CRM: ${TOKEN_GATEWAY_CRM:?}
+      TOKEN_GATEWAY_INVENTORY: ${TOKEN_GATEWAY_INVENTORY:?}
+      TOKEN_GATEWAY_MES: ${TOKEN_GATEWAY_MES:?}
+      TOKEN_GATEWAY_BILLING: ${TOKEN_GATEWAY_BILLING:?}
+      DB_PASSWORD: ${GATEWAY_PASSWORD:?}
+      SECRET_KEY: ${SECRET_KEY:?}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1,gateway}
+      LOCAL_HTTP: ${LOCAL_HTTP:-0}
+      TRUST_TLS_PROXY: ${TRUST_TLS_PROXY:-0}
+    ports: ["127.0.0.1:${GATEWAY_PORT:-8100}:8000"]
+  crm:
+    <<: *app
+    environment: &crm-env
+      <<: *env
+      SERVICE: crm
+      MARKETING_SMTP_HOST: ${MARKETING_SMTP_HOST:-}
+      MARKETING_SMTP_PORT: ${MARKETING_SMTP_PORT:-587}
+      MARKETING_SMTP_USER: ${MARKETING_SMTP_USER:-}
+      MARKETING_SMTP_PASSWORD: ${MARKETING_SMTP_PASSWORD:-}
+      MARKETING_SMTP_TLS: ${MARKETING_SMTP_TLS:-1}
+      MARKETING_FROM: ${MARKETING_FROM:-}
+      MARKETING_ORIGIN: ${MARKETING_ORIGIN:-}
+      DB_PASSWORD: ${CRM_PASSWORD:?}
+      SECRET_KEY: ${CRM_KEY:?}
+      TOKEN_GATEWAY_CRM: ${TOKEN_GATEWAY_CRM:?}
+      TOKEN_CRM_INVENTORY: ${TOKEN_CRM_INVENTORY:?}
+      TOKEN_MES_CRM: ${TOKEN_MES_CRM:?}
+      TOKEN_BILLING_CRM: ${TOKEN_BILLING_CRM:?}
+  campaigns:
+    <<: *app
+    environment: *crm-env
+    command: ["python", "manage.py", "campaign_worker"]
+    healthcheck:
+      disable: true
+  inventory:
+    <<: *app
+    environment:
+      <<: *env
+      SERVICE: inventory
+      DB_PASSWORD: ${INVENTORY_PASSWORD:?}
+      SECRET_KEY: ${INVENTORY_KEY:?}
+      TOKEN_GATEWAY_INVENTORY: ${TOKEN_GATEWAY_INVENTORY:?}
+      TOKEN_CRM_INVENTORY: ${TOKEN_CRM_INVENTORY:?}
+      TOKEN_MES_INVENTORY: ${TOKEN_MES_INVENTORY:?}
+  mes:
+    <<: *app
+    environment:
+      <<: *env
+      SERVICE: mes
+      DB_PASSWORD: ${MES_PASSWORD:?}
+      SECRET_KEY: ${MES_KEY:?}
+      TOKEN_GATEWAY_MES: ${TOKEN_GATEWAY_MES:?}
+      TOKEN_MES_CRM: ${TOKEN_MES_CRM:?}
+      TOKEN_MES_INVENTORY: ${TOKEN_MES_INVENTORY:?}
+  billing:
+    <<: *app
+    environment:
+      <<: *env
+      SERVICE: billing
+      DB_PASSWORD: ${BILLING_PASSWORD:?}
+      SECRET_KEY: ${BILLING_KEY:?}
+      TOKEN_GATEWAY_BILLING: ${TOKEN_GATEWAY_BILLING:?}
+      TOKEN_BILLING_CRM: ${TOKEN_BILLING_CRM:?}
+networks:
+  backend:
+volumes:
+  pgdata:
