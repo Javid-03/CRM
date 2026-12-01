@@ -1,0 +1,11 @@
+{% extends "control_base.html" %}{% block title %}{{ ticket.subject }}{% endblock %}
+{% block content %}<p>{% if request.is_platform_admin %}<a href="{% url 'company-policy' organization.pk %}#support">{{ organization.name }} support requests</a>
+{% else %}<a href="{% url 'platform-support' %}">Platform support</a>{% endif %}</p>
+<div class="title"><h1>{{ ticket.subject }}</h1><span class="pill">{% if ticket.resolved %}Resolved{% else %}Open{% endif %}</span></div>
+<section class="panel"><h2>Conversation</h2>{% for message in ticket.messages.all %}
+<div class="event"><strong>{{ message.author }} · {% if message.administrative %}Platform team{% else %}{{ organization.name }}{% endif %}</strong>
+<small>{{ message.created|date:"Y-m-d H:i T" }}</small><p>{{ message.body|linebreaksbr }}</p></div>{% endfor %}</section>
+<section class="panel control-form"><h2>Reply</h2><form method="post">{% csrf_token %}{{ form.as_p }}
+<button class="primary">{% if ticket.resolved %}Reopen and reply{% else %}Send reply{% endif %}</button></form>
+{% if request.is_platform_admin %}<form method="post">{% csrf_token %}
+{% if ticket.resolved %}<button name="action" value="reopen">Reopen request</button>{% else %}<button name="action" value="resolve">Resolve request</button>{% endif %}</form>{% endif %}</section>{% endblock %}

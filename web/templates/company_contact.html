@@ -1,0 +1,1 @@
+{% if company.email or company.phone %}<p class="company-contact">{% if company.email %}<a href="mailto:{{ company.email }}">{{ company.email }}</a>{% endif %}{% if company.email and company.phone %} · {% endif %}{{ company.phone }}</p>{% endif %}

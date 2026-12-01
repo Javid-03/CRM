@@ -5,6 +5,7 @@ from django.http import JsonResponse
 from django.urls import path
 from django.views.decorators.http import require_GET, require_POST
 
+from .company_export import export_file
 from .models import Event
 from .resources import api, describe, payload, resources
 
@@ -49,6 +50,8 @@ def records(request, key, pk=None, command=None):
 
 
 routes = [
+    path("internal/company-backup", export_file),
+    path("internal/company-report", export_file, {"report": True}),
     path("v1/schema", schema),
     path("v1/summary", summary),
     path("internal/<slug:name>", internal),

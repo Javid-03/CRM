@@ -8,13 +8,20 @@ x-app: &app
     db:
       condition: service_healthy
   networks: [backend]
+  volumes:
+    - type: bind
+      source: ${COMPANY_PROFILE_DIR:-./company}
+      target: /app/company
+      read_only: true
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
     interval: 15s
     timeout: 5s
     retries: 5
 x-env: &env
+  WORKSPACE_INSTANCE: ${WORKSPACE_INSTANCE:-}
   DB_HOST: db
+  GATEWAY_URL: http://gateway:8000
   CRM_URL: http://crm:8000
   INVENTORY_URL: http://inventory:8000
   MES_URL: http://mes:8000
@@ -44,6 +51,9 @@ services:
     environment:
       <<: *env
       SERVICE: gateway
+      PLATFORM_OWNER_USERNAME: ${PLATFORM_OWNER_USERNAME:-}
+      TOKEN_CRM_GATEWAY: ${TOKEN_CRM_GATEWAY:?}
+      WORKSPACE_PORT: ${GATEWAY_PORT:-8100}
       TOKEN_GATEWAY_CRM: ${TOKEN_GATEWAY_CRM:?}
       TOKEN_GATEWAY_INVENTORY: ${TOKEN_GATEWAY_INVENTORY:?}
       TOKEN_GATEWAY_MES: ${TOKEN_GATEWAY_MES:?}
@@ -59,6 +69,7 @@ services:
     environment: &crm-env
       <<: *env
       SERVICE: crm
+      TOKEN_CRM_GATEWAY: ${TOKEN_CRM_GATEWAY:?}
       MARKETING_SMTP_HOST: ${MARKETING_SMTP_HOST:-}
       MARKETING_SMTP_PORT: ${MARKETING_SMTP_PORT:-587}
       MARKETING_SMTP_USER: ${MARKETING_SMTP_USER:-}

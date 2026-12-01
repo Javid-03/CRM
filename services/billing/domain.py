@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
+from suite.company import active_company
 from suite.resources import Resource
 from suite.transport import peer
 from suite.validation import number, required
@@ -14,9 +15,36 @@ from . import india
 from .models import Invoice, Payment, Seller, Series
 
 
+def configured_seller():
+    company = active_company()
+    if not company.gstin:
+        return None
+    seller, _ = Seller.objects.update_or_create(
+        gstin=company.gstin,
+        defaults={
+            "name": company.legal_name,
+            "address": company.registered_address,
+            "state_code": company.gstin[:2],
+            "requires_irp": company.requires_irp,
+        },
+    )
+    return seller
+
+
+def invoice_seller(obj):
+    selected = Seller.objects.select_for_update().get(pk=obj.seller_id) if obj.seller_id else None
+    if selected and selected.gstin != active_company().gstin:
+        return selected
+    seller = configured_seller()
+    if seller is None:
+        raise ValidationError("Select a seller registration or configure the company's GSTIN and address.")
+    return seller
+
+
 def issue(obj):
     order = peer("crm", "order", {"reference": obj.order})
-    seller = Seller.objects.select_for_update().get(pk=obj.seller_id)
+    seller = invoice_seller(obj)
+    obj.seller = seller
     if seller.gstin == order["buyer"]["gstin"]:
         raise ValidationError("Supplier and recipient GSTIN must differ.")
     obj.issued = timezone.localdate()
@@ -31,6 +59,7 @@ def issue(obj):
     obj.number = f"{year % 100:02d}{(year + 1) % 100:02d}/{series.last:08d}"
     lines, totals = india.calculate(order["lines"], seller.state_code, obj.place)
     obj.document = {
+        "brand": active_company().invoice_brand(),
         "seller": {
             "name": seller.name,
             "address": seller.address,
@@ -125,11 +154,42 @@ resources = {
         ("name", "gstin", "address", "state_code", "requires_irp"),
         ("name", "gstin", "state_code", "requires_irp"),
         ("name", "gstin"),
-        editable=lambda o: True,
+        editable=lambda o: o.gstin != active_company().gstin,
     ),
 }
 
 action_fields = {"register": ["irn", "signed_qr"], "payment": ["reference", "amount", "method"]}
+
+
+def company_report():
+    from django.db.models import F
+
+    return (
+        (
+            "Invoice",
+            "Seller GSTIN",
+            "Sales order",
+            "Issued",
+            "Due",
+            "Status",
+            "Currency",
+            "Total",
+            "Paid",
+            "Balance",
+        ),
+        Invoice.objects.order_by("issued", "seller__gstin", "number").values_list(
+            "number",
+            "seller__gstin",
+            "order",
+            "issued",
+            "due",
+            "status",
+            "currency",
+            "total",
+            "paid",
+            F("total") - F("paid"),
+        ),
+    )
 
 
 def summary():

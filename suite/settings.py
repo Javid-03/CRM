@@ -1,9 +1,11 @@
 import os
 from pathlib import Path
 
+from .company import DEFAULT_DIR, load_company
 from .links import DOMAINS, LINKS, key_name
 
 ROOT = Path(__file__).resolve().parent.parent
+COMPANY = load_company(os.getenv("COMPANY_DIR") or DEFAULT_DIR)
 SERVICE = os.getenv("SERVICE", "gateway")
 if SERVICE not in ("gateway", *DOMAINS):
     raise ValueError("Unknown service")
@@ -19,6 +21,7 @@ ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1," + SERVICE).spl
 SERVICE_URLS = {
     name: os.getenv(f"{name.upper()}_URL", f"http://127.0.0.1:{8101 + n}") for n, name in enumerate(DOMAINS)
 }
+SERVICE_URLS["gateway"] = os.getenv("GATEWAY_URL", "http://127.0.0.1:8100")
 if LOCAL:
     STATE.mkdir(parents=True, exist_ok=True)
     DATABASES = {
@@ -44,6 +47,7 @@ INSTALLED_APPS = ["suite"]
 MIDDLEWARE = ["django.middleware.security.SecurityMiddleware"]
 if SERVICE == "gateway":
     INSTALLED_APPS += [
+        "services.identity",
         "django.contrib.admin",
         "django.contrib.auth",
         "django.contrib.contenttypes",
@@ -53,10 +57,12 @@ if SERVICE == "gateway":
     ]
     MIDDLEWARE += ["whitenoise.middleware.WhiteNoiseMiddleware"] if not LOCAL else []
     MIDDLEWARE += [
+        "services.identity.policy.AdminCookies",
         "django.contrib.sessions.middleware.SessionMiddleware",
         "django.middleware.common.CommonMiddleware",
         "django.middleware.csrf.CsrfViewMiddleware",
         "django.contrib.auth.middleware.AuthenticationMiddleware",
+        "services.identity.policy.WorkspaceAccess",
         "django.contrib.messages.middleware.MessageMiddleware",
         "django.middleware.clickjacking.XFrameOptionsMiddleware",
     ]
@@ -73,6 +79,7 @@ TEMPLATES = [
         "OPTIONS": {
             "context_processors": [
                 "django.template.context_processors.request",
+                "suite.company.context",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
             ]
@@ -87,12 +94,15 @@ USE_TZ = True
 TIME_ZONE = "Asia/Kolkata"
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = not LOCAL and os.getenv("LOCAL_HTTP") != "1"
 SESSION_COOKIE_AGE = 28800
+if instance := os.getenv("WORKSPACE_INSTANCE"):
+    SESSION_COOKIE_NAME = f"sessionid_{instance}"
+    CSRF_COOKIE_NAME = f"csrftoken_{instance}"
 SESSION_COOKIE_HTTPONLY = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 if os.getenv("TRUST_TLS_PROXY") == "1":
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = SERVICE == "gateway"
-    SECURE_REDIRECT_EXEMPT = [r"^healthz$"]
+    SECURE_REDIRECT_EXEMPT = [r"^healthz$", r"^internal/campaign-policy$"]
     SECURE_HSTS_SECONDS = 31536000
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation." + v}

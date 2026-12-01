@@ -181,5 +181,14 @@ def internal(name, data):
     raise ValidationError("Unknown operation.")
 
 
+def company_report():
+    return (
+        ("SKU", "Product", "Location", "Lot or serial", "Quantity", "Unit"),
+        Balance.objects.order_by("product__sku", "location__code", "lot").values_list(
+            "product__sku", "product__name", "location__code", "lot", "quantity", "product__unit"
+        ),
+    )
+
+
 def summary():
     return {"value": Product.objects.count(), "label": "Catalog products"}

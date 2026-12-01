@@ -1,42 +1,86 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from urllib.parse import urlsplit
 
-from django.conf import settings
-from django.contrib import admin
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView, LogoutView
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
-from django.urls import path, re_path
+from django.urls import Resolver404, path, re_path, resolve
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
+from django.views.generic import RedirectView
+
+from services.identity import company_data, support
+from services.identity import views as identity
+from services.identity.forms import AdminAuthenticationForm, CompanyAuthenticationForm
 
 from .bootstrap import first_owner
 from .customer_portal import optout, tickets
 from .transport import DependencyError, call
 
-admin.site.site_header = "Foundry · Access management"
+
+class CompanyLogin(LoginView):
+    template_name = "login.html"
+    authentication_form = CompanyAuthenticationForm
+
+    def get_success_url(self):
+        target = self.get_redirect_url()
+        if target:
+            try:
+                destination = resolve(urlsplit(target).path).url_name
+            except Resolver404:
+                destination = None
+            if destination in {
+                "home",
+                "overview",
+                "invoice-qr",
+                "customer-portal",
+                "customer-ticket",
+                "platform-support",
+                "member-support-ticket",
+                "register",
+                "company-data",
+                "company-report",
+            }:
+                return target
+        return self.get_default_redirect_url()
 
 
-def access(user):
-    groups = set(user.groups.values_list("name", flat=True))
-    return {
-        s: ("write" if user.is_superuser or s + ".write" in groups else "read")
-        for s in settings.DOMAINS
-        if user.is_superuser or groups.intersection({s + ".write", s + ".read"})
-    }
+class AdminLogin(LoginView):
+    template_name = "login.html"
+    authentication_form = AdminAuthenticationForm
+    extra_context = {"admin_login": True}
+
+    def get_success_url(self):
+        target = self.get_redirect_url()
+        return target if target.startswith("/control/") else "/control/"
 
 
 @login_required
 @ensure_csrf_cookie
 def home(request):
-    roles = access(request.user)
+    roles = request.grants
+    if (
+        request.organization
+        and not roles
+        and not (
+            request.membership
+            and request.membership.portal_only
+            and request.organization.status == "Active"
+            and request.organization.grants.get("crm")
+        )
+    ):
+        return render(request, "company_status.html", {"organization": request.organization})
     return render(request, "workspace.html", {"access": roles}) if roles else redirect("/portal/")
 
 
 @login_required
 def overview(request):
-    allowed = access(request.user)
+    if request.is_platform_admin:
+        return JsonResponse({"error": "A company login is required."}, status=403)
+    allowed = request.grants
 
     def fetch(service):
         try:
@@ -48,14 +92,15 @@ def overview(request):
         return service, {"unavailable": True}
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return JsonResponse(dict(pool.map(fetch, allowed)))
+        futures = [pool.submit(copy_context().run, fetch, service) for service in allowed]
+        return JsonResponse(dict(f.result() for f in futures))
 
 
 @require_http_methods(["GET", "POST"])
 def proxy(request, service, route):
     if not request.user.is_authenticated:
         return JsonResponse({"error": "Sign in to continue."}, status=401)
-    mode = access(request.user).get(service)
+    mode = request.grants.get(service)
     if not mode or request.method == "POST" and mode != "write":
         return JsonResponse({"error": "Your role does not grant this access."}, status=403)
     try:
@@ -75,7 +120,7 @@ def invoice_qr(request, pk):
     import qrcode
     from qrcode.image.svg import SvgPathImage
 
-    if "billing" not in access(request.user):
+    if "billing" not in request.grants:
         return HttpResponse(status=403)
     try:
         record, status = call("billing", f"/v1/invoice/{pk}")
@@ -89,16 +134,36 @@ def invoice_qr(request, pk):
 
 
 routes = [
-    path("portal/", tickets),
+    path("company-data/", company_data.data_page, name="company-data"),
+    path("company-data/reports/<slug:service>/", company_data.report, name="company-report"),
+    path("company-data/backup/", company_data.backup, name="company-backup"),
+    path("internal/campaign-policy", identity.campaign_policy),
+    path("register/", identity.register, name="register"),
+    path("control/", identity.console, name="control"),
+    path("control/login/", AdminLogin.as_view(), name="admin-login"),
+    path("control/logout/", LogoutView.as_view(next_page="admin-login"), name="admin-logout"),
+    path("control/company/<uuid:pk>/", identity.company_settings, name="company-policy"),
+    path("control/company/<uuid:pk>/login/", identity.seat, name="company-seat"),
+    path(
+        "control/company/<uuid:pk>/support/<int:ticket_id>/",
+        support.admin_ticket,
+        name="admin-support-ticket",
+    ),
+    path("support/", support.inbox, name="platform-support"),
+    path("support/<int:ticket_id>/", support.member_ticket, name="member-support-ticket"),
+    path("control/subadmin/new/", identity.delegate, name="delegate-new"),
+    path("control/subadmin/<int:pk>/", identity.delegate, name="delegate-edit"),
+    path("control/subadmin/<int:pk>/password/", identity.reset_delegate, name="delegate-password"),
+    path("portal/", tickets, name="customer-portal"),
     path("portal/<uuid:pk>/", tickets, name="customer-ticket"),
     path("unsubscribe/<str:token>/", optout),
-    path("", home),
+    path("", home, name="home"),
     path("setup/", first_owner),
-    path("overview", overview),
-    path("invoice-qr/<uuid:pk>", invoice_qr),
-    path("login/", LoginView.as_view(template_name="login.html")),
-    path("logout/", LogoutView.as_view()),
-    path("access/", admin.site.urls),
+    path("overview", overview, name="overview"),
+    path("invoice-qr/<uuid:pk>", invoice_qr, name="invoice-qr"),
+    path("login/", CompanyLogin.as_view(), name="company-login"),
+    path("logout/", LogoutView.as_view(next_page="company-login")),
+    path("access/", RedirectView.as_view(pattern_name="control")),
     re_path(
         r"^api/(?P<service>crm|inventory|mes|billing)/(?P<route>[a-z]+(?:/[0-9a-f-]{36}(?:/[a-z]+)?)?)$",
         proxy,

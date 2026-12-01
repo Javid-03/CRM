@@ -148,6 +148,19 @@ async function overview(root) {
 }
 function invoice(root, row) {
   const d = row.document;
+  if (d.brand) {
+    const brand = el("div", null, "brand");
+    if (d.brand.logo) {
+      const image = el("img", null, "company-logo");
+      image.src = d.brand.logo;
+      image.alt = "";
+      brand.append(image);
+    }
+    brand.append(el("span", d.brand.name));
+    root.append(brand);
+    const contact = [d.brand.email, d.brand.phone].filter(Boolean).join(" · ");
+    if (contact) root.append(el("p", contact));
+  }
   root.append(
     el(
       "h2",

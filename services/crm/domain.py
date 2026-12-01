@@ -316,6 +316,15 @@ action_fields = {
 }
 
 
+def company_report():
+    return (
+        ("Order", "Customer", "Status", "Confirmed at", "Net sales (INR)"),
+        Order.objects.exclude(status="Quotation")
+        .order_by("confirmed_at", "reference")
+        .values_list("reference", "account__name", "status", "confirmed_at", "net_value"),
+    )
+
+
 def summary():
     return {
         "value": Opportunity.objects.exclude(stage__in=["Won", "Lost"]).count(),

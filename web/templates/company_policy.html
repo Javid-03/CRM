@@ -1,0 +1,16 @@
+{% extends "control_base.html" %}
+{% block content %}
+<div class="title"><h1>{{ organization.name }}</h1><span class="pill">{{ organization.status }}</span></div>
+<section class="panel control-form"><h2>Service access</h2>
+{% if request.is_owner or request.delegate.modules %}<form method="post">{% csrf_token %}{{ form.as_p }}<button class="primary">Save access</button></form>
+{% else %}<p>No service permissions are delegated to you for editing.</p>{% endif %}</section>
+{% if request.is_owner %}
+<section class="panel"><h2>Company logins</h2><a href="{% url 'company-seat' organization.pk %}">Add login</a>
+{% for member in organization.members.all %}<p>{{ member.user.username }} · ID {{ member.user_id }}{% if member.portal_only %} · Customer portal{% endif %}</p>{% endfor %}</section>{% endif %}
+<section class="panel" id="support"><h2>Platform support requests</h2>{% include "platform_request_list.html" %}</section>
+<section class="panel" id="ledger"><h2>Access ledger</h2>
+{% for entry in ledger %}<div class="event"><strong>{{ entry.actor }}</strong><small>{{ entry.created|date:"Y-m-d H:i T" }}</small><p>{{ entry.change }}</p></div>
+{% empty %}<p>No access changes recorded yet.</p>{% endfor %}
+{% if ledger.has_previous %}<a href="?ledger={{ ledger.previous_page_number }}&amp;requests={{ tickets.number }}#ledger">Newer changes</a>{% endif %}
+{% if ledger.has_next %}<a href="?ledger={{ ledger.next_page_number }}&amp;requests={{ tickets.number }}#ledger">Older changes</a>{% endif %}
+</section>{% endblock %}

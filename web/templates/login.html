@@ -1,5 +1,16 @@
-{% load static %}<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Foundry</title><link rel="stylesheet" href="{% static 'workspace.css' %}"></head>
-<body class="login"><main class="login-card"><div class="brand"><i class="mark"></i> Foundry</div><h1>Sign in</h1>
-<form method="post">{% csrf_token %}{{ form.non_field_errors }}<label>Username{{ form.username }}</label><label>Password{{ form.password }}</label>
-<button class="primary">Open workspace</button></form></main></body></html>
+{% load static %}
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% if admin_login %}Administrator{% else %}Company{% endif %} sign in · {{ company.display_name }}</title>
+<link rel="stylesheet" href="{% static 'workspace.css' %}">{% include "company_icon.html" %}</head>
+<body class="login"><main class="login-card">
+{% include "company_brand.html" %}
+<h1>{% if admin_login %}Administrator sign in{% else %}Company sign in{% endif %}</h1>
+<form method="post">{% csrf_token %}{{ form.non_field_errors }}
+<label>Username{{ form.username }}</label><label>Password{{ form.password }}</label>
+{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+<button class="primary">{% if admin_login %}Open administration{% else %}Open workspace{% endif %}</button>
+</form>
+{% if admin_login %}<p><a href="{% url 'company-login' %}">Company sign in</a></p>
+{% else %}<p><a href="{% url 'register' %}">Register a company</a></p>{% endif %}
+{% include "company_contact.html" %}</main></body></html>

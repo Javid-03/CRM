@@ -1,5 +1,6 @@
 .venv/
 .env
+.companies/
 .env.*
 !.env.example
 .state/

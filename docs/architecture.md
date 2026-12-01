@@ -30,6 +30,12 @@ Stale edits and conflicting writes return 409. Validation failures return 422. A
 
 The gateway has a distinct credential for each target. Domain-to-domain credentials authorize named operations only. MES can look up sales orders and catalog records and post production. CRM can look up catalog records and post shipments. Billing can load confirmed order snapshots. Service credentials and database passwords are separately generated. Each application container receives only the credentials required for its service links.
 
+## Company identity and access
+
+The gateway owns login sessions, the singleton owner, company membership and subadmin assignments. Company logins receive permissions from current company status and enabled modules. The gateway sends the authenticated company's ID and permissions with internal domain calls. Administrator logins use separate session and CSRF cookies. The gateway checks company assignments and delegated limits on administrative requests. Owner and subadmin sessions have no operational service grants. Platform support conversations and company access history live in the gateway database. Domain services scope records, audit events, relational choices and business identifiers to that company. Cross-service operations carry the same company ID and check access to the dependent module. For example, a registered company needs both CRM and inventory enabled to post a shipment.
+
+The CRM campaign worker checks the gateway for company status and an enabled CRM subscription before processing due deliveries. It leaves deliveries queued while access is suspended or the policy endpoint is unavailable.
+
 ## Consistency and scaling
 
 * Product locks serialize competing stock postings for the same SKU. A movement header, its lines and all balance changes commit or roll back together. A serial can have at most one positive unit across all locations.

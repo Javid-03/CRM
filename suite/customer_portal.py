@@ -1,4 +1,5 @@
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
@@ -10,6 +11,9 @@ from .transport import DependencyError, call
 @login_required
 @require_http_methods(["GET", "POST"])
 def tickets(request, pk=None):
+    org = request.organization
+    if request.is_platform_admin or (org and (org.status != "Active" or not org.grants.get("crm"))):
+        raise PermissionDenied
     data = {"user_id": request.user.pk, "case": str(pk) if pk else None, "action": "detail" if pk else "list"}
     if request.method == "POST":
         action = request.POST.get("action")

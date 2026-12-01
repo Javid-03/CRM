@@ -1,8 +1,10 @@
-# Foundry CRM and manufacturing workspace
+# CRM and manufacturing workspace
 
-Foundry connects customer sales, shop-floor execution, stock control and Indian billing in one browser workspace. Five HTTP services run as independent processes with five separately owned databases. The deployment target is a single operating company with multiple users, storage sites, work centers and seller GST registrations.
+The workspace connects customer sales, shop-floor execution, stock control and Indian billing. Five HTTP services run as independent processes with five separately owned databases. One platform owner manages registered companies and delegated subadmins. Each company has its own contacts, orders, catalog, stock, manufacturing records, invoices and reports.
 
 ## Run with Docker
+
+For a new operating company or to rename this workspace, see [Company branding and onboarding](docs/companies.md).
 
 Requires Docker Compose v2, a running Docker engine and Python 3.11 or newer on the host. The deployment script uses the Python standard library.
 
@@ -13,11 +15,13 @@ python scripts/deploy.py
 docker compose exec -T gateway python manage.py setup_link
 ```
 
-Open the printed setup link on this computer and choose the first administrator's username and password. The link expires after one hour and setup closes once a user exists. Generate a fresh link with the same command if necessary. Subsequent sign-ins use [the workspace](http://127.0.0.1:8100).
+Open the printed setup link on this computer and choose the platform owner's username and password. The link expires after one hour and setup closes once the owner exists. Generate a fresh link with the same command if necessary. Owners and subadmins use [administrator sign in](http://127.0.0.1:8100/control/login/). Company users use [company sign in](http://127.0.0.1:8100/login/). Each login has its own browser session and sign-out.
 
 The deployment script generates random credentials in the ignored `.env`, builds the application image, prepares role-isolated PostgreSQL databases, applies migrations and waits for health checks. It preserves existing data when rerun. Only the gateway port is published, bound to loopback. Keep `.env` private, especially when the checkout resides in a synced folder.
 
-In **Manage access → Users**, create operators and assign service groups such as `crm.write`, `mes.write` or `billing.read`. A write group includes read access. Ordinary operators use the workspace directly. The administrator manages identities and group memberships.
+Companies create their first login on the [registration page](http://127.0.0.1:8100/register/). In the [owner console](http://127.0.0.1:8100/control/), open the new company, select **Active**, choose **Use** or **Do not use** for each service and save. Use **Create subadmin** to delegate specific companies and modules. The console shows each company's access ledger and support requests. Company staff can contact the platform team from **Platform support** even while their workspace is pending or suspended. Administration runs entirely in the gateway. Owner branding comes from `company/profile.json`.
+
+Company staff can open **Reports and backups** for downloadable business reports and a recoverable ZIP of their enabled services. [Backup scope and restore instructions](docs/operations.md#backup-and-recovery)
 
 ## What each service owns
 
@@ -60,6 +64,14 @@ python -m venv .venv
 ```
 
 Local development uses five SQLite files under `.state` and ports 8100–8104. Stop the Docker gateway first if it is already using port 8100. On Linux or macOS use `.venv/bin/python`. Docker and local development have separate users and data.
+
+On an existing installation, skip the `admin` command once the owner exists. To start just one service from a VS Code terminal, run the launcher with `--service`. Each process can start on its own. A workflow that calls another service needs that service running as well.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/workspace.py run --service inventory
+```
+
+The available processes are `gateway`, `crm`, `inventory`, `mes`, `billing` and `campaigns`. The campaign worker uses the CRM database. If Windows denies access to a port, choose a free range of five ports by setting `$env:WORKSPACE_PORT = "8200"` before starting the launcher. Set it in every terminal when starting services separately. The gateway uses the first port in that range.
 
 ## Verification
 

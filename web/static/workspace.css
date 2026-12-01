@@ -572,3 +572,5 @@ aside {
 .record + .panel {
   margin-top: 1rem;
 }
+.company-logo { height: 32px; max-width: 96px; object-fit: contain; } .company-contact { margin-top: 1rem; overflow-wrap: anywhere; } .brand { overflow-wrap: anywhere; }
+.control-nav {display:flex;align-items:center;gap:1rem;flex-wrap:wrap} .control-form {max-width:46rem;margin:1.5rem auto} .control-form h1 {font-size:2rem} .control-form form {margin-top:1rem} .control-form select[multiple] {min-height:6rem}

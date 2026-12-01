@@ -1,5 +1,7 @@
 from datetime import timedelta
+from email.utils import formataddr, parseaddr
 from smtplib import SMTPException
+from uuid import UUID
 
 from django.conf import settings
 from django.core import signing
@@ -8,6 +10,8 @@ from django.core.mail import EmailMessage
 from django.db import transaction
 from django.utils import timezone
 
+from suite.company import active_company
+from suite.tenancy import LEGACY_ID, Scope, current, in_company
 from suite.validation import number, required, rows
 
 from .models import Campaign, Contact, Delivery
@@ -99,10 +103,17 @@ def reconcile(job, data):
 
 def unsubscribe(token):
     try:
-        contact_id, address = signing.loads(token, salt="crm.unsubscribe")
+        values = signing.loads(token, salt="crm.unsubscribe")
+        if len(values) == 2:
+            _, address = values
+            tenant = LEGACY_ID
+        else:
+            tenant_id, _, address = values
+            tenant = UUID(tenant_id)
     except (ValueError, TypeError, signing.BadSignature):
         raise ValidationError("This preference link is invalid.")
-    Contact.objects.filter(email__iexact=address).update(email_opt_in=False, updated=timezone.now())
+    with in_company(Scope(tenant)):
+        Contact.objects.filter(email__iexact=address).update(email_opt_in=False, updated=timezone.now())
 
 
 def process_one():
@@ -133,15 +144,18 @@ def process_one():
         if job.status != "Sending":
             finish_campaign(job.campaign)
             return True
-    token = signing.dumps([str(person.pk), job.address], salt="crm.unsubscribe")
-    body = f"{job.body}\n\nUnsubscribe: {settings.MARKETING_ORIGIN}/unsubscribe/{token}/"
+    token = signing.dumps(
+        [str(current.get().company_id), str(person.pk), job.address], salt="crm.unsubscribe"
+    )
+    address = parseaddr(settings.DEFAULT_FROM_EMAIL)[1]
+    body = f"{job.body}\n\n{active_company().display_name}\nUnsubscribe: {settings.MARKETING_ORIGIN}/unsubscribe/{token}/"
     try:
         message = EmailMessage(
             job.subject,
             body,
-            settings.DEFAULT_FROM_EMAIL,
+            formataddr((active_company().display_name, address)),
             [job.address],
-            headers={"Message-ID": f"<{job.pk}@{settings.DEFAULT_FROM_EMAIL.rpartition('@')[2]}>"},
+            headers={"Message-ID": f"<{job.pk}@{address.rpartition('@')[2]}>"},
         )
         accepted = message.send() == 1
     except (OSError, SMTPException, ValueError):

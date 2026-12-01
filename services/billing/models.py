@@ -7,10 +7,13 @@ from suite.validation import GSTIN, state
 
 class Seller(Record):
     name = models.CharField("Registered name", max_length=150)
-    gstin = models.CharField("GSTIN", max_length=15, unique=True, validators=[GSTIN])
+    gstin = models.CharField("GSTIN", max_length=15, validators=[GSTIN])
     address = models.TextField()
     state_code = models.CharField(max_length=2, validators=[state])
     requires_irp = models.BooleanField("Require IRP registration for B2B invoices", default=False)
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "gstin"], name="billing_seller_key")]
 
     def clean(self):
         if self.gstin and self.gstin[:2] != self.state_code:
@@ -30,8 +33,13 @@ class Series(models.Model):
 
 
 class Invoice(Record):
-    order = models.CharField("Confirmed sales order", max_length=40, unique=True)
-    seller = models.ForeignKey(Seller, on_delete=models.PROTECT)
+    order = models.CharField("Confirmed sales order", max_length=40)
+    seller = models.ForeignKey(
+        Seller,
+        on_delete=models.PROTECT,
+        blank=True,
+        help_text="Leave empty to use your configured company GST registration.",
+    )
     place = models.CharField("Place of supply (state code)", max_length=2, validators=[state])
     due = models.DateField("Payment due date")
     number = models.CharField(max_length=16, editable=False)
@@ -46,7 +54,10 @@ class Invoice(Record):
     signed_qr = models.TextField(blank=True, editable=False)
 
     class Meta(Record.Meta):
-        constraints = [models.UniqueConstraint(fields=["seller", "number"], name="issuer_invoice_no")]
+        constraints = [
+            models.UniqueConstraint(fields=["company_id", "order"], name="billing_invoice_key"),
+            models.UniqueConstraint(fields=["seller", "number"], name="issuer_invoice_no"),
+        ]
 
     def __str__(self):
         return self.number

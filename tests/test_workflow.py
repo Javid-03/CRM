@@ -1,7 +1,11 @@
 """Exercise five real HTTP processes using disposable databases and authenticated browser sessions."""
 
+import base64
+import hashlib
+import io
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -18,6 +22,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
+from zipfile import ZipFile
 
 from smtp_capture import mail_sink
 
@@ -40,15 +45,31 @@ class Browser:
         self.cookies = CookieJar()
         self.client = build_opener(ProxyHandler({}), HTTPCookieProcessor(self.cookies))
 
-    def csrf(self):
-        return next(c.value for c in self.cookies if c.name == "csrftoken")
+    def csrf(self, path="/"):
+        name = "admin_csrftoken" if path.startswith("/control/") or path == "/setup/" else "csrftoken"
+        return next((c.value for c in self.cookies if c.name == name), "")
 
-    def login(self, name, password, landing="/"):
-        self.client.open(self.base + "/login/").close()
+    def page(self, path, fields=None, status=200):
+        body = (
+            None
+            if fields is None
+            else urlencode({**fields, "csrfmiddlewaretoken": self.csrf(path)}, doseq=True).encode()
+        )
+        try:
+            response = self.client.open(self.base + path, body)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            page = response.read().decode()
+            assert response.status == status, f"{path}: expected {status}, got {response.status}"
+            return page
+
+    def login(self, name, password, landing="/", path="/login/"):
+        self.client.open(self.base + path).close()
         body = urlencode(
-            {"username": name, "password": password, "csrfmiddlewaretoken": self.csrf()}
+            {"username": name, "password": password, "csrfmiddlewaretoken": self.csrf(path)}
         ).encode()
-        with self.client.open(self.base + "/login/", body) as res:
+        with self.client.open(self.base + path, body) as res:
             assert res.geturl() == self.base + landing, "Login failed"
 
     def request(self, path, data=None, status=200):
@@ -86,6 +107,25 @@ class Workflow(unittest.TestCase):
         stack = ExitStack()
         cls.addClassCleanup(stack.close)
         temp = stack.enter_context(tempfile.TemporaryDirectory())
+        (Path(temp) / "logo.png").write_bytes(
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+            )
+        )
+        (Path(temp) / "profile.json").write_text(
+            json.dumps(
+                {
+                    "display_name": "Atlas & Works",
+                    "logo_file": "logo.png",
+                    "legal_name": "Atlas Works Private Limited",
+                    "gstin": "27ABCDE1234F3Z5",
+                    "registered_address": "Nashik",
+                    "email": "support@example.test",
+                    "phone": "+91 0000000000",
+                }
+            ),
+            encoding="utf-8",
+        )
         cls.urls = {s: address() for s in SERVICES}
         cls.smtp = stack.enter_context(mail_sink())
         password = secrets.token_urlsafe(24)
@@ -93,6 +133,7 @@ class Workflow(unittest.TestCase):
             **os.environ,
             "LOCAL_DEV": "1",
             "STATE_DIR": temp,
+            "COMPANY_DIR": temp,
             "DJANGO_SETTINGS_MODULE": "suite.settings",
             "SECRET_KEY": secrets.token_urlsafe(48),
             "TEST_PASSWORD": password,
@@ -163,20 +204,36 @@ class Workflow(unittest.TestCase):
                 logs.flush()
                 raise RuntimeError(f"{service} did not start: " + Path(logs.name).read_text()[-1500:])
         cls.browser = Browser(cls.urls["gateway"])
+        cls.admin = Browser(cls.urls["gateway"])
         cls.reader = Browser(cls.urls["gateway"])
+        applicant = Browser(cls.urls["gateway"])
+        applicant.page("/register/")
+        pending = applicant.page(
+            "/register/",
+            {
+                "company_name": "First applicant",
+                "username": "applicant",
+                "email": "first@example.test",
+                "password1": password,
+                "password2": password,
+            },
+        )
+        assert "pending owner approval" in pending
+        assert "Administrator sign in" in applicant.page("/control/")
         setup, token = cls.setup_url.split("#")
-        cls.browser.client.open(setup).close()
+        with cls.admin.client.open(setup) as response:
+            assert "Atlas &amp; Works" in response.read().decode()
         body = urlencode(
             {
-                "csrfmiddlewaretoken": cls.browser.csrf(),
+                "csrfmiddlewaretoken": cls.admin.csrf("/setup/"),
                 "token": token,
                 "username": "qa",
                 "password1": password,
                 "password2": password,
             }
         ).encode()
-        with cls.browser.client.open(setup, body) as response:
-            assert response.geturl() == cls.urls["gateway"] + "/", "Administrator setup failed."
+        with cls.admin.client.open(setup, body) as response:
+            assert response.geturl() == cls.urls["gateway"] + "/control/", "Administrator setup failed."
         subprocess.run(
             [
                 sys.executable,
@@ -185,7 +242,9 @@ class Workflow(unittest.TestCase):
                 "-c",
                 "import os; from django.contrib.auth.models import User, Group; "
                 "u=User.objects.create_user('reader',password=os.environ['TEST_PASSWORD']); "
-                "u.groups.add(Group.objects.get(name='inventory.read'))",
+                "u.groups.add(Group.objects.get(name='inventory.read')); "
+                "operator=User.objects.create_user('operator',password=os.environ['TEST_PASSWORD']); "
+                "operator.groups.set(Group.objects.filter(name__endswith='.write'))",
             ],
             cwd=ROOT,
             env=cls.gateway_env,
@@ -193,6 +252,7 @@ class Workflow(unittest.TestCase):
             check=True,
         )
         cls.reader.login("reader", password)
+        cls.browser.login("operator", password)
         cls.customer_id = subprocess.check_output(
             [
                 sys.executable,
@@ -209,7 +269,358 @@ class Workflow(unittest.TestCase):
         ).strip()
         cls.password = password
 
+    def test_registered_companies_and_delegation(self):
+        owner = self.admin
+        account = {"name": "Common buyer", "billing_address": "Pune", "state_code": "27"}
+        browsers = []
+        policies = []
+        ids = []
+        for name in ("North", "South"):
+            member = Browser(self.urls["gateway"])
+            member.page("/register/")
+            member.page(
+                "/register/",
+                {
+                    "company_name": name,
+                    "username": name,
+                    "email": name + "@example.test",
+                    "password1": self.password,
+                    "password2": self.password,
+                },
+            )
+            member.request("/api/crm/account", status=403)
+            policy = re.search(
+                r'href="(/control/company/[\w-]+/)">' + name + r"</a>", owner.page("/control/")
+            )[1]
+            owner.page(policy, {"status": "Active", "crm": "use", "inventory": "use"})
+            self.assertIn("Administrator sign in", member.page("/control/"))
+            ids.append(member.request("/api/crm/account", account, 201)["id"])
+            member.request("/api/mes/workorder", status=403)
+            self.assertEqual(member.request("/api/crm/account")["count"], 1)
+            browsers.append(member)
+            policies.append(policy)
+        north, south = browsers
+        north.request("/api/crm/account/" + ids[1], status=404)
+        south.request("/api/crm/account/" + ids[0], status=404)
+        cat = north.request("/api/inventory/category", {"name": "Common category", "schema": []}, 201)
+        south.request(
+            "/api/inventory/product",
+            {
+                "name": "Test",
+                "sku": "X",
+                "category": cat["id"],
+                "hsn": "1234",
+                "unit": "each",
+                "tracking": "none",
+            },
+            422,
+        )
+        self.assertEqual(north.request("/api/inventory/category")["count"], 1)
+        self.assertEqual(south.request("/api/inventory/category")["count"], 0)
+        policy = policies[0]
+        org_id = policy.split("/")[-2]
+        self.check_registered_workflows(north, south, ids, cat, policy)
+        self.check_company_exports(north, south, org_id, ids)
+        owner.page(policy, {"status": "Active", "crm": "use", "inventory": "use"})
+        rights = {"enabled": "on", "organizations": org_id, "modules": ["crm", "billing"]}
+        console = owner.page(
+            "/control/subadmin/new/",
+            {
+                **rights,
+                "username": "regional",
+                "email": "regional@example.test",
+                "password1": self.password,
+                "password2": self.password,
+            },
+        )
+        edit = re.search(r'href="(/control/subadmin/\d+/)">regional</a>', console)[1]
+        regional = Browser(self.urls["gateway"])
+        regional.login("regional", self.password, landing="/control/", path="/control/login/")
+        regional.page(policies[1], status=404)
+        regional.page("/control/subadmin/new/", status=403)
+        regional.page("/access/auth/user/", status=404)
+        invalid = regional.page(policy, {"crm": "use", "billing": "use"})
+        self.assertIn("Select a valid choice", invalid)
+        north.request("/api/billing/invoice", status=403)
+        regional.page(policy, {"crm": "use", "status": "Suspended"})
+        regional.page(policy + "enter/", status=404)
+        regional.request("/api/crm/account", status=401)
+        for module in ("crm", "mes", "inventory", "billing"):
+            owner.request("/api/" + module + "/schema", status=401)
+        regional.page(policy, {"crm": ""})
+        north.request("/api/crm/account", status=403)
+        ledger = regional.page(policy, {"crm": "use"})
+        self.assertIn("disabled → enabled", ledger)
+        north.request("/api/crm/account")
+        north.request("/api/crm/account", {**account, "name": "Enabled buyer"}, 201)
+        owner.page(policy, {"status": "Suspended", "crm": "use", "inventory": "use"})
+        north.request("/api/crm/account", status=403)
+        self.check_platform_support(north, south, regional, policy, policies[1])
+        north.page("/company-data/backup/", {}, status=403)
+        self.assertEqual(south.request("/api/crm/account")["count"], 1)
+        owner.page(edit, {"modules": "crm", "organizations": org_id})
+        regional.request("/api/crm/account", status=401)
+        self.assertIn("Administrator sign in", regional.page(policy))
+
+    def check_company_exports(self, north, south, tenant, accounts):
+        north.request("/api/inventory/location", {"code": "RACK", "name": "North rack", "kind": "Rack"}, 201)
+        north.request(
+            "/api/inventory/movement",
+            {"reference": "RECEIPT", "lines": [{"sku": "N-1", "to": "RACK", "quantity": "3"}]},
+            201,
+        )
+        self.assertIn("Download backup", north.page("/company-data/"))
+        self.assertIn("N-1", north.page("/company-data/reports/inventory/"))
+        self.assertIn("SO-local", north.page("/company-data/reports/billing/"))
+        self.assertNotIn("SO-local", south.page("/company-data/reports/crm/"))
+        south.page("/company-data/reports/billing/", status=403)
+        self.reader.page("/company-data/", status=403)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "backup.zip"
+            for member in (south, north):
+                form = urlencode({"csrfmiddlewaretoken": member.csrf()}).encode()
+                with member.client.open(member.base + "/company-data/backup/", form) as response:
+                    self.assertEqual(response.headers.get_content_type(), "application/zip")
+                    blob = response.read()
+                with ZipFile(io.BytesIO(blob)) as zipped:
+                    manifest = json.loads(zipped.read("manifest.json"))
+                    companies = [
+                        json.loads(line)["pk"]
+                        for line in zipped.read("crm.jsonl").splitlines()[1:]
+                        if json.loads(line)["model"] == "crm.account"
+                    ]
+                    self.assertEqual(companies, [accounts[0 if member is north else 1]])
+                    if member is south:
+                        self.assertEqual(set(manifest["services"]), {"crm", "inventory"})
+                        continue
+                    self.assertEqual(manifest["company_id"], tenant)
+                    self.assertEqual(set(manifest["services"]), set(SERVICES[1:]))
+                    archive.write_bytes(blob)
+                    for service, details in manifest["services"].items():
+                        data = zipped.read(service + ".jsonl")
+                        self.assertEqual(hashlib.sha256(data).hexdigest(), details["sha256"])
+                        self.check_restore(tmp, archive, tenant, service, data)
+
+    def check_restore(self, tmp, archive, tenant, service, data):
+        env = {
+            **self.crm_env,
+            "STATE_DIR": tmp,
+            "SERVICE": service,
+            "RECOVERY_TENANT": tenant,
+        }
+        if env["LOCAL_DEV"] == "0":
+            import psycopg
+            from psycopg import sql
+
+            schema = "recovery_" + secrets.token_hex(10)
+            env.update(DB_PASSWORD=env[service.upper() + "_PASSWORD"], PGOPTIONS="-c search_path=" + schema)
+            conn = psycopg.connect(
+                host=env["DB_HOST"],
+                dbname=service,
+                user=service,
+                password=env["DB_PASSWORD"],
+                autocommit=True,
+            )
+            self.addCleanup(conn.close)
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            self.addCleanup(conn.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+        def run(*args, check=True):
+            return subprocess.run(
+                [sys.executable, "manage.py", *args],
+                env=env,
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=check,
+            )
+
+        run("migrate", "--noinput")
+        args = ("restore_company", str(archive), "--tenant", tenant)
+        if service == "inventory":
+            bad_archive = Path(tmp) / "damaged.zip"
+            with ZipFile(archive) as source, ZipFile(bad_archive, "w") as dest:
+                manifest = json.loads(source.read("manifest.json"))
+                manifest["services"][service]["sha256"] = "0" * 64
+                dest.writestr("manifest.json", json.dumps(manifest))
+                dest.writestr(service + ".jsonl", data)
+            failed = run("restore_company", str(bad_archive), "--tenant", tenant, check=False)
+            self.assertIn("integrity check failed", failed.stderr)
+        result = run(*args, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(run(*args, check=False).returncode, 0)
+        result = run(
+            "shell",
+            "-v",
+            "0",
+            "-c",
+            "import os,sys; from uuid import UUID; from suite.tenancy import Scope,current; "
+            "from suite.company_export import write_snapshot; "
+            "current.set(Scope(UUID(os.environ['RECOVERY_TENANT']))); write_snapshot(sys.stdout)",
+        )
+
+        def records(lines):
+            rows = [json.loads(line) for line in lines.splitlines()[1:]]
+            for row in rows:
+                if row["model"] == "billing.series":
+                    # The fiscal counter is identified by seller and year. Its integer key is local.
+                    del row["pk"]
+            return rows
+
+        self.assertEqual(records(result.stdout), records(data))
+
+    def check_platform_support(self, north, south, regional, policy, other_policy):
+        topic = "Unable to use my company workspace"
+        ticket = north.page("/support/", {"subject": topic, "message": "Can you review our access?"})
+        self.assertIn(topic, ticket)
+        listing = regional.page(policy)
+        route = re.search(r'href="([^"]+/support/\d+/)">' + topic, listing)[1]
+        ticket_id = route.split("/")[-2]
+        member_path = "/support/" + ticket_id + "/"
+        south.page(member_path, status=404)
+        regional.page(other_policy + "support/" + ticket_id + "/", status=404)
+        regional.page(route, {"message": "Your approval is under review."})
+        regional.page(route, {"action": "resolve"})
+        self.assertIn("Your approval is under review.", north.page(member_path))
+        self.assertIn("Resolved", north.page(member_path))
+        north.page(member_path, {"action": "resolve"}, status=403)
+        north.page(member_path, {"message": "I still need access."})
+        self.assertIn("I still need access.", self.admin.page(route))
+
+    def check_registered_workflows(self, north, south, account_ids, category, policy):
+        all_modules = dict.fromkeys(("crm", "inventory", "billing", "mes"), "use")
+        self.admin.page(policy, {"status": "Active", **all_modules})
+        north.request(
+            "/api/inventory/product",
+            {
+                "name": "North unit",
+                "sku": "N-1",
+                "category": category["id"],
+                "hsn": "8479",
+                "unit": "each",
+                "tracking": "none",
+            },
+            201,
+        )
+        order = {
+            "reference": "SO-local",
+            "delivery_address": "Pune",
+            "lines": [{"sku": "N-1", "quantity": "1", "gst": "18", "price": "100"}],
+        }
+        south.request("/api/crm/order", {**order, "account": account_ids[1]}, 422)
+        quote = north.request("/api/crm/order", {**order, "account": account_ids[0]}, 201)
+        north.request("/api/crm/order/" + quote["id"] + "/confirm", {})
+        north.request("/api/mes/workcenter", {"code": "WC", "name": "Assembly", "area": "Bay 1"}, 201)
+        seller = north.request(
+            "/api/billing/seller",
+            {"name": "North supplier", "gstin": "27ABCDE1234F3Z5", "address": "Pune", "state_code": "27"},
+            201,
+        )
+        bill = north.request(
+            "/api/billing/invoice",
+            {
+                "order": order["reference"],
+                "seller": seller["id"],
+                "place": "27",
+                "due": date.today().isoformat(),
+            },
+            201,
+        )
+        self.assertEqual(bill["document"]["brand"]["name"], "North")
+        self.assertEqual(bill["document"]["lines"][0]["description"], "North unit")
+
+        north.request(
+            "/api/crm/contact",
+            {"name": "North lead", "email": "north-lead@example.test", "email_opt_in": True},
+            201,
+        )
+        segment = north.request("/api/crm/segment", {"name": "North leads"}, 201)
+        campaign = north.request(
+            "/api/crm/campaign",
+            {
+                "name": "North campaign",
+                "mode": "Preview",
+                "segment": segment["id"],
+                "cost": "0",
+                "steps": [{"delay_days": 0, "subject": "Hello", "body": "Welcome {name}"}],
+            },
+            201,
+        )
+        path = "/api/crm/campaign/" + campaign["id"]
+        north.request(path + "/launch", {})
+        self.admin.page(policy, {"status": "Suspended", **all_modules})
+        self.run_worker()
+        self.admin.page(policy, {"status": "Active", **all_modules})
+        self.assertEqual(north.request(path)["status"], "Running")
+        self.run_worker()
+        self.assertEqual(north.request(path)["status"], "Completed")
+
+    def run_worker(self):
+        subprocess.run(
+            [sys.executable, "manage.py", "campaign_worker", "--once"], env=self.crm_env, cwd=ROOT, check=True
+        )
+
+    def test_separate_logins(self):
+        both = Browser(self.urls["gateway"])
+        for path, name in (("/control/login/", "operator"), ("/login/", "qa")):
+            both.page(path)
+            page = both.page(path, {"username": name, "password": self.password})
+            self.assertIn("correct username and password", page)
+        both.login("qa", self.password, landing="/control/", path="/control/login/")
+        self.assertIn("Owner console", both.page("/control/"))
+        self.assertIn("Company sign in", both.page("/"))
+        both.request("/api/billing/invoice", status=401)
+        both.login("reader", self.password)
+        self.assertIn("Owner console", both.page("/control/"))
+        both.request("/api/inventory/product")
+        both.request("/api/billing/invoice", status=403)
+        self.assertIn("Administrator sign in", both.page("/control/logout/", {}))
+        self.assertIn("Administrator sign in", both.page("/control/"))
+        both.request("/api/inventory/product")
+        both.login("qa", self.password, landing="/control/", path="/control/login/")
+        self.assertIn("Company sign in", both.page("/logout/", {}))
+        both.request("/api/inventory/product", status=401)
+        self.assertIn("Owner console", both.page("/control/"))
+
+    def test_company_registration_with_pre_split_session(self):
+        browser = Browser(self.urls["gateway"])
+        browser.login("qa", self.password, landing="/control/", path="/control/login/")
+        # Previous gateway releases stored the owner's login in the ordinary session cookie.
+        legacy = next(c for c in browser.cookies if c.name == "admin_sessionid")
+        browser.cookies.clear(legacy.domain, legacy.path, legacy.name)
+        legacy.name = "sessionid"
+        browser.cookies.set_cookie(legacy)
+        # A subsequent administrator login creates a separate, valid console session.
+        browser.login("qa", self.password, landing="/control/", path="/control/login/")
+        with browser.client.open(browser.base + "/register") as response:
+            self.assertEqual(response.geturl(), browser.base + "/register/")
+            self.assertIn("<h1>Register a company</h1>", response.read().decode())
+        invalid = browser.page("/register/", {})
+        self.assertIn("This field is required", invalid)
+        self.assertNotIn("/control/login/", invalid)
+        fields = {
+            "company_name": "New applicant",
+            "username": "new-applicant",
+            "email": "new@example.test",
+            "password1": self.password,
+            "password2": self.password,
+        }
+        self.assertIn("pending owner approval", browser.page("/register/", fields))
+        self.assertIn("Owner console", browser.page("/control/"))
+        self.assertIn("<h1>Register a company</h1>", browser.page("/register/"))
+        self.assertIn("pending owner approval", browser.page("/"))
+        browser.page("/logout/", {})
+        self.assertIn("Owner console", browser.page("/control/"))
+        browser.login("new-applicant", self.password, path="/login/?next=/control/")
+        self.assertIn("pending owner approval", browser.page("/"))
+        self.assertNotIn("/control/login/", browser.page("/login/"))
+
     def test_access(self):
+        for path in ("/login/", "/", "/access/", "/unsubscribe/example/"):
+            with self.browser.client.open(self.urls["gateway"] + path) as response:
+                page = response.read().decode()
+                self.assertIn("Atlas &amp; Works", page)
+                self.assertIn("data:image/png;base64,", page)
         self.reader.request("/api/inventory/product")
         self.reader.request("/api/inventory/product", {}, 403)
         self.reader.request("/api/billing/invoice", status=403)
@@ -234,7 +645,11 @@ class Workflow(unittest.TestCase):
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(self.urls["gateway"])
-            page.get_by_label("Username").fill("qa")
+            page.get_by_role("link", name="Register a company").click()
+            page.get_by_role("heading", name="Register a company").wait_for()
+            self.assertEqual(page.url, self.urls["gateway"] + "/register/")
+            page.get_by_role("link", name="Company sign in").click()
+            page.get_by_label("Username").fill("operator")
             page.get_by_label("Password").fill(self.password)
             page.get_by_role("button", name="Open workspace").click()
             page.get_by_role("heading", name="Operations overview").wait_for()
@@ -436,20 +851,26 @@ class Workflow(unittest.TestCase):
         )
         self.assertEqual(request("/api/billing/payment")["count"], 2)
         self.assertEqual(len(request("/overview")), 4)
+        primary_order = create(
+            "crm",
+            "order",
+            reference="SO-PRIMARY",
+            account=acc["id"],
+            delivery_address="Mumbai",
+            lines=[{"sku": "UNIT", "quantity": "1", "price": "10", "gst": "18"}],
+        )
+        action("crm", "order", primary_order, "confirm")
+        primary = create("billing", "invoice", order="SO-PRIMARY", place="27", due=future)
+        self.assertEqual(primary["document"]["seller"]["name"], "Atlas Works Private Limited")
+        self.assertEqual(primary["document"]["seller"]["gstin"], "27ABCDE1234F3Z5")
+        self.assertEqual(primary["document"]["brand"]["email"], "support@example.test")
+        self.assertTrue(primary["document"]["brand"]["logo"].startswith("data:image/png;base64,"))
 
     def test_marketing(self):
         req = self.browser.request
 
         def create(key, **data):
             return req("/api/crm/" + key, data, 201)
-
-        def worker():
-            subprocess.run(
-                [sys.executable, "manage.py", "campaign_worker", "--once"],
-                env=self.crm_env,
-                cwd=ROOT,
-                check=True,
-            )
 
         lead = create(
             "contact",
@@ -484,10 +905,10 @@ class Workflow(unittest.TestCase):
         base = "/api/crm/campaign/" + campaign["id"]
         req(base + "/launch", {})
         req(base + "/pause", {})
-        worker()
+        self.run_worker()
         self.assertTrue(self.smtp.messages.empty())
         req(base + "/resume", {})
-        worker()
+        self.run_worker()
         mail = self.smtp.messages.get(timeout=2)
         self.assertEqual(mail["To"], "asha@example.test")
         self.assertIn("Hello Asha", mail.get_content())
@@ -510,7 +931,7 @@ class Workflow(unittest.TestCase):
             env=self.crm_env,
             check=True,
         )
-        worker()
+        self.run_worker()
         self.assertTrue(self.smtp.messages.empty())
         self.assertEqual(req(base)["status"], "Completed")
         hist = req("/api/crm/contact/" + lead["id"] + "/history")

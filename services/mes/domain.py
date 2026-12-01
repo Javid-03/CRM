@@ -205,6 +205,15 @@ action_fields = {
 }
 
 
+def company_report():
+    return (
+        ("Work order", "Work center", "Output SKU", "Scheduled", "Status", "Planned", "Accepted", "Scrap"),
+        WorkOrder.objects.order_by("scheduled", "reference").values_list(
+            "reference", "center__code", "recipe__sku", "scheduled", "status", "planned", "good", "scrap"
+        ),
+    )
+
+
 def summary():
     return {
         "value": WorkOrder.objects.filter(status__in=["Running", "Paused", "Inspected"]).count(),

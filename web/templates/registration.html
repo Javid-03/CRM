@@ -1,0 +1,3 @@
+{% extends "control_base.html" %}{% block title %}Register a company{% endblock %}{% block content %}<section class="panel control-form"><h1>Register a company</h1><p class="note">Create your login. The platform owner will review your company and enable its services.</p>
+{% if user.is_authenticated %}<p>You are signed in as {{ user.get_username }}. Completing registration switches this browser’s company session to the new login.</p>{% endif %}
+<form method="post" action="{% url 'register' %}">{% csrf_token %}{{ form.as_p }}<button class="primary">Register company</button></form></section>{% endblock %}

@@ -2,6 +2,8 @@
 .venv
 .state
 .env
+.companies
+company
 .env.*
 **/__pycache__
 staticfiles

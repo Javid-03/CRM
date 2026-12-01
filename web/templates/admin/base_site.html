@@ -1,0 +1,5 @@
+{% extends "admin/base.html" %}{% load static %}
+{% block title %}{{ title }} | {{ company.display_name }}{% endblock %}
+{% block extrastyle %}{{ block.super }}<style>.company-logo{height:28px;max-width:90px;object-fit:contain;vertical-align:middle}</style>{% endblock %}
+{% block extrahead %}{{ block.super }}{% include "company_icon.html" %}{% endblock %}
+{% block branding %}<div id="site-name"><a href="{% url 'admin:index' %}">{% include "company_brand.html" %} · Access management</a></div>{% endblock %}

@@ -7,10 +7,13 @@ from suite.validation import GSTIN, state
 
 
 class Account(Record):
-    name = models.CharField(max_length=150, unique=True)
+    name = models.CharField(max_length=150)
     billing_address = models.TextField()
     state_code = models.CharField(max_length=2, validators=[state])
     gstin = models.CharField("GSTIN", max_length=15, blank=True, validators=[GSTIN])
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "name"], name="crm_account_key")]
 
     def clean(self):
         if self.gstin and self.gstin[:2] != self.state_code:
@@ -35,11 +38,15 @@ class Contact(Record):
     email_opt_in = models.BooleanField("Consented to marketing email", default=False)
     portal_user_id = models.PositiveBigIntegerField(
         "Gateway customer user ID",
-        unique=True,
         null=True,
         blank=True,
         help_text="Link the numeric ID of the customer's gateway login to enable self-service.",
     )
+
+    class Meta(Record.Meta):
+        constraints = [
+            models.UniqueConstraint(fields=["company_id", "portal_user_id"], name="crm_contact_key")
+        ]
 
     def __str__(self):
         return self.name
@@ -105,7 +112,7 @@ class Case(Record):
 
 
 class Order(Record):
-    reference = models.CharField("Order reference", max_length=40, unique=True)
+    reference = models.CharField("Order reference", max_length=40)
     account = models.ForeignKey(Account, on_delete=models.PROTECT)
     opportunity = models.ForeignKey(Opportunity, null=True, blank=True, on_delete=models.PROTECT)
     contact = models.ForeignKey(Contact, on_delete=models.PROTECT, null=True, blank=True)
@@ -121,6 +128,9 @@ class Order(Record):
     status = models.CharField(max_length=16, default="Quotation", editable=False)
     buyer = models.JSONField(default=dict, editable=False)
     dispatch = models.JSONField(default=list, editable=False)
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "reference"], name="crm_order_key")]
 
     def clean(self):
         check_account(self, "contact", "opportunity")
@@ -148,12 +158,15 @@ class CaseMessage(Record):
 
 
 class Segment(Record):
-    name = models.CharField(max_length=120, unique=True)
+    name = models.CharField(max_length=120)
     lifecycle = models.CharField(
         max_length=12, choices=Contact._meta.get_field("lifecycle").choices, blank=True
     )
     interest = models.CharField("Interest contains", max_length=100, blank=True)
     state_code = models.CharField(max_length=2, validators=[state], blank=True)
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "name"], name="crm_segment_key")]
 
     def audience(self):
         contacts = Contact.objects.filter(email_opt_in=True)
@@ -170,7 +183,7 @@ class Segment(Record):
 
 
 class Campaign(Record):
-    name = models.CharField(max_length=150, unique=True)
+    name = models.CharField(max_length=150)
     segment = models.ForeignKey(Segment, on_delete=models.PROTECT)
     mode = models.CharField(
         max_length=10, choices=[("Preview", "Preview"), ("Email", "Send email")], default="Preview"
@@ -180,6 +193,9 @@ class Campaign(Record):
     )
     steps = models.JSONField("Nurture sequence")
     status = models.CharField(max_length=12, default="Draft", editable=False)
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "name"], name="crm_campaign_key")]
 
     def __str__(self):
         return self.name

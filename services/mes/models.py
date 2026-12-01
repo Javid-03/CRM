@@ -8,26 +8,32 @@ from suite.validation import CODE
 
 
 class WorkCenter(Record):
-    code = models.CharField(max_length=40, unique=True, validators=[CODE])
+    code = models.CharField(max_length=40, validators=[CODE])
     name = models.CharField(max_length=120)
     area = models.CharField(max_length=120)
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "code"], name="mes_workcenter_key")]
 
     def __str__(self):
         return self.code
 
 
 class Recipe(Record):
-    reference = models.CharField("BOM revision", max_length=60, unique=True)
+    reference = models.CharField("BOM revision", max_length=60)
     sku = models.CharField("Output SKU", max_length=60)
     components = models.JSONField()
     routing = models.JSONField("Operation sequence", default=list, blank=True)
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "reference"], name="mes_recipe_key")]
 
     def __str__(self):
         return self.reference
 
 
 class WorkOrder(Record):
-    reference = models.CharField("Work order", max_length=60, unique=True, validators=[CODE])
+    reference = models.CharField("Work order", max_length=60, validators=[CODE])
     sales_order = models.CharField("Confirmed sales order", max_length=40, blank=True)
     recipe = models.ForeignKey(Recipe, on_delete=models.PROTECT)
     center = models.ForeignKey(WorkCenter, on_delete=models.PROTECT)
@@ -44,6 +50,9 @@ class WorkOrder(Record):
     inspection = models.TextField(blank=True, editable=False)
     started = models.DateTimeField(null=True, editable=False)
     finished = models.DateTimeField(null=True, editable=False)
+
+    class Meta(Record.Meta):
+        constraints = [models.UniqueConstraint(fields=["company_id", "reference"], name="mes_workorder_key")]
 
     def __str__(self):
         return self.reference

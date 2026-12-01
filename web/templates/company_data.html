@@ -1,0 +1,13 @@
+{% extends "control_base.html" %}
+{% block title %}Reports and backups{% endblock %}
+{% block content %}
+<div class="title"><h1>Reports and backups</h1></div>
+{% if error %}<p class="problem" role="alert">{{ error }}</p>{% endif %}
+<section class="panel"><h2>Company reports</h2>
+{% for service, label in reports.items %}<p><a href="{% url 'company-report' service %}">{{ label }} (CSV)</a></p>
+{% empty %}<p>Your company has no enabled services.</p>{% endfor %}</section>
+{% if reports %}<section class="panel"><h2>Business data backup</h2>
+<p>Download {{ request.organization.name }}’s records from all enabled services. Each service captures its own snapshot. Pause business activity for a coordinated recovery point.</p>
+<form method="post" action="{% url 'company-backup' %}">{% csrf_token %}<button class="primary">Download backup (ZIP)</button></form>
+</section>{% endif %}
+{% endblock %}

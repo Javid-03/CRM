@@ -1,0 +1,8 @@
+{% for ticket in tickets %}
+<div class="event">
+{% if request.is_platform_admin %}<a href="{% url 'admin-support-ticket' organization.pk ticket.pk %}">{{ ticket.subject }}</a>
+{% else %}<a href="{% url 'member-support-ticket' ticket.pk %}">{{ ticket.subject }}</a>{% endif %}
+<span>{% if ticket.resolved %}Resolved{% else %}Open{% endif %}</span><small>{{ ticket.updated|date:"Y-m-d H:i T" }}</small></div>
+{% empty %}<p>No support requests yet.</p>{% endfor %}
+{% if tickets.has_previous %}<a href="?requests={{ tickets.previous_page_number }}&amp;ledger={{ ledger.number|default:1 }}#support">Newer requests</a>{% endif %}
+{% if tickets.has_next %}<a href="?requests={{ tickets.next_page_number }}&amp;ledger={{ ledger.number|default:1 }}#support">Older requests</a>{% endif %}
